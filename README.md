@@ -142,10 +142,23 @@ automation:
 ¹ Call events are only configured on devices whose configuration
 exposes the `MakeCall`/`HangUp` Action URL keys; other devices keep
 the relay, input and code events only. `call_ended` may also fire for
-incoming calls. `payload.remote` holds the other party's SIP or IP
-number. When Home Assistant loads the integration with webhooks
-enabled, any missing or outdated call URLs are written to the device
-automatically; up-to-date devices are not rewritten.
+incoming calls. `payload.remote` contains the peer or route value
+reported by the device (for example, a SIP ID or IP address). When Home
+Assistant loads the integration with webhooks enabled, any missing or
+outdated call URLs are written to the device automatically; up-to-date
+devices are not rewritten.
+
+On the owner's E18, an outgoing call initiated by the E18 generated
+`call_made`, followed by `call_ended` when the call ended. A door
+monitor-initiated call to the E18 generated only `call_ended`, as the
+E18 did not originate that call. When configured to ring through both a
+cloud SIP remote and a local IP, the owner observed duplicate
+notifications with distinct `payload.remote` values (the cloud remote
+ID and local IP). These are observations from that E18, not guaranteed
+behavior across models or firmware. The integration forwards each
+device notification separately without deduplication. `payload.remote`
+identifies the route or peer as reported by the device; automations can
+filter on it or deduplicate notifications when appropriate.
 
 Unrecognized events from the device are emitted as
 `unknown_<normalized_name>` with sanitized query parameters (sensitive
@@ -274,6 +287,10 @@ uv run python scripts/render_release_notes.py
 - Check that webhooks are enabled in the integration options.
 - Verify the device's action URL configuration points to the correct
   Home Assistant webhook URL.
+- For device testing, DEBUG logs record requests that reach a registered
+  webhook, including the normalized event and safe parameter names/count
+  but not parameter values. This confirms arrival at Home Assistant only;
+  no log entry does not indicate what the device attempted to send.
 - Use HTTPS/TLS for webhook URLs. `valid_code_entered` webhooks
   include the entered PIN in the query string; using HTTP transmits
   it in plaintext. Only use HTTP on a trusted network for testing.

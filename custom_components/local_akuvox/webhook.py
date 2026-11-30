@@ -65,8 +65,11 @@ _URL_TEMPLATES: Final[dict[str, str]] = {
     "HangUp": "?event=call_ended&remote=$remote",
 }
 
-# Query parameters kept in event data but never written to logs
+# Query parameter values that must never be written to logs
 _LOG_REDACTED_PARAMS: Final[tuple[str, ...]] = ("remote",)
+_LOG_SAFE_PARAM_NAMES: Final[frozenset[str]] = frozenset(
+    {"event", "status", "remote", "code"}
+)
 
 
 def _normalize_event_type(raw_event: str) -> str:
@@ -85,6 +88,23 @@ def _normalize_event_type(raw_event: str) -> str:
     normalized = normalized.strip("_")
     normalized = normalized[:_MAX_NORMALIZED_LENGTH]
     return normalized or "event"
+
+
+def _safe_event_name(raw_event: str | None) -> str:
+    """Return a bounded event name suitable for logging.
+
+    Args:
+        raw_event: Event name supplied in the request, if present.
+
+    Returns:
+        Known event name or normalized placeholder for log output.
+
+    """
+    if raw_event is None:
+        return "missing"
+    if raw_event in KNOWN_EVENT_TYPES:
+        return raw_event
+    return f"unknown_{_normalize_event_type(raw_event)}"
 
 
 def _get_device_id(
@@ -214,6 +234,18 @@ async def async_handle_webhook(
         domain_data.get("webhook_registry", {}) if domain_data else {}
     )
     config_entry_id = registry.get(webhook_id)
+    query_params = dict(request.query)
+    raw_event = query_params.get("event")
+    safe_param_names = tuple(sorted(_LOG_SAFE_PARAM_NAMES.intersection(query_params)))
+    _LOGGER.debug(
+        "Received webhook request for entry %s "
+        "(event=%s, parameters=%s, parameter_count=%d)",
+        config_entry_id or "unregistered",
+        _safe_event_name(raw_event),
+        safe_param_names,
+        len(query_params),
+    )
+
     if config_entry_id is None:
         _LOGGER.warning(
             "Webhook %s not in registry; ignoring",
@@ -230,9 +262,6 @@ async def async_handle_webhook(
         )
         return web.Response(status=200, body=b"")
 
-    query_params = dict(request.query)
-
-    raw_event = query_params.get("event")
     if raw_event is None:
         sanitized = sanitize_payload(query_params, webhook_id=webhook_id)
         for param in _LOG_REDACTED_PARAMS:
@@ -250,10 +279,7 @@ async def async_handle_webhook(
         normalized = _normalize_event_type(raw_event)
         event_type = f"unknown_{normalized}"
         sanitized = sanitize_payload(query_params, webhook_id=webhook_id)
-        safe_event = repr(raw_event)
-        if len(safe_event) > 80:
-            safe_event = safe_event[:77] + "..."
-        _LOGGER.warning("Unknown webhook event type: %s", safe_event)
+        _LOGGER.warning("Unknown webhook event type: %s", event_type)
         hass.bus.async_fire(
             EVENT_WEBHOOK_RECEIVED,
             {
