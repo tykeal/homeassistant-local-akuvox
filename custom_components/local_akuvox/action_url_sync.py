@@ -1,13 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
 # SPDX-License-Identifier: Apache-2.0
 
-"""Detect and reconcile optional (call) Action URLs on Akuvox devices."""
+"""Detect optional Action URL keys and reconcile Action URLs on devices."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -15,9 +14,14 @@ from homeassistant.core import HomeAssistant
 from pylocal_akuvox import AkuvoxUnsupportedError
 
 from .capability_support import async_report_unsupported_capability
-from .const import OPTIONAL_ACTIONURL_KEYS
+from .const import (
+    ACTIONURL_ENABLE_KEY,
+    ACTIONURL_METHOD_KEY,
+    OPTIONAL_ACTIONURL_KEYS,
+)
 from .sanitize import mask_webhook_id
 from .webhook import build_action_urls
+from .webhook_url import webhook_url_settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,43 +80,44 @@ async def async_detect_optional_action_url_keys(device: Any) -> frozenset[str]:
     return supported_optional_action_url_keys(device_config)
 
 
-def _optional_action_url_updates(
+def _action_url_updates(
     device_config: Any,
-    supported: Collection[str],
     enable_payload: dict[str, str],
 ) -> dict[str, str]:
-    """Return optional Action URL keys whose device values differ.
+    """Return managed Action URL keys whose device values differ.
+
+    ``Enable`` and ``Method`` are never included, and keys missing from
+    the device config are skipped rather than created.
 
     Args:
         device_config: The device config read from the device.
-        supported: Supported logical optional key names.
         enable_payload: The expected enable payload.
 
     Returns:
         Mapping of config key to expected URL for differing keys only.
 
     """
-    updates: dict[str, str] = {}
-    for name, config_key in OPTIONAL_ACTIONURL_KEYS.items():
-        if name not in supported:
-            continue
-        expected = enable_payload[config_key]
-        if device_config.get(config_key) != expected:
-            updates[config_key] = expected
-    return updates
+    return {
+        config_key: expected
+        for config_key, expected in enable_payload.items()
+        if config_key not in (ACTIONURL_ENABLE_KEY, ACTIONURL_METHOD_KEY)
+        and config_key in device_config
+        and device_config.get(config_key) != expected
+    }
 
 
-async def async_reconcile_optional_action_urls(
+async def async_reconcile_action_urls(
     hass: HomeAssistant,
     entry: ConfigEntry,
     device: Any,
     webhook_id: str,
 ) -> None:
-    """Write missing or stale optional Action URLs at entry load.
+    """Write missing or stale managed Action URLs at entry load.
 
-    Only optional keys the device exposes are considered, and only
-    those whose current values differ from the expected URLs are
-    written. ``Enable``, ``Method`` and base keys are never touched.
+    Base and supported call keys present in the device config are
+    compared with the URLs for the entry's selected webhook URL mode;
+    only differing keys are written. ``Enable`` and ``Method`` are never
+    touched, and nothing is written if the config cannot be read.
     Never raises except for task cancellation.
 
     Args:
@@ -125,34 +130,27 @@ async def async_reconcile_optional_action_urls(
     masked_id = mask_webhook_id(webhook_id)
     get_device_config = getattr(device, "get_device_config", None)
     if not callable(get_device_config):
-        _LOGGER.debug("Device cannot read config; skipping call URL reconcile")
+        _LOGGER.debug("Device cannot read config; skipping action URL reconcile")
         return
     try:
         device_config = await get_device_config()
-        supported = supported_optional_action_url_keys(device_config)
-        if not supported:
-            _LOGGER.debug("%s exposes no call action URL keys", entry.title)
-            return
         enable_payload, _ = build_action_urls(
             hass,
             webhook_id,
             warn_http=False,
-            optional_keys=supported,
+            optional_keys=supported_optional_action_url_keys(device_config),
+            url_settings=webhook_url_settings({**entry.data, **entry.options}),
         )
-        updates = _optional_action_url_updates(
-            device_config,
-            supported,
-            enable_payload,
-        )
+        updates = _action_url_updates(device_config, enable_payload)
         if not updates:
-            _LOGGER.debug("Call action URLs already current for %s", entry.title)
+            _LOGGER.debug("Action URLs already current for %s", entry.title)
             return
         await device.set_device_config(updates)
     except AkuvoxUnsupportedError as err:
         # Device messages may echo the submitted URL; keep only the
         # structured fields so the webhook ID is never logged
         safe_err = AkuvoxUnsupportedError(
-            "Call action URL reconciliation is unsupported",
+            "Action URL reconciliation is unsupported",
             capability=err.capability,
             device_class=err.device_class,
             reason=err.reason,
@@ -161,19 +159,19 @@ async def async_reconcile_optional_action_urls(
             hass,
             entry,
             safe_err,
-            context="webhook call action URL reconciliation",
+            context="webhook action URL reconciliation",
         )
         return
     except Exception as err:
         _LOGGER.warning(
-            "Failed to reconcile call action URLs for %s (webhook %s): %s",
+            "Failed to reconcile action URLs for %s (webhook %s): %s",
             entry.title,
             masked_id,
             type(err).__name__,
         )
         return
     _LOGGER.info(
-        "Updated %d call action URL(s) for %s (webhook %s)",
+        "Updated %d action URL(s) for %s (webhook %s)",
         len(updates),
         entry.title,
         masked_id,
@@ -186,7 +184,7 @@ def schedule_reconcile_task(
     coordinator: Any,
     webhook_id: str,
 ) -> None:
-    """Start call action URL reconciliation as an entry background task.
+    """Start Action URL reconciliation as an entry background task.
 
     Args:
         hass: The Home Assistant instance.
@@ -197,7 +195,7 @@ def schedule_reconcile_task(
     """
     coordinator.action_url_reconcile_task = entry.async_create_background_task(
         hass,
-        async_reconcile_optional_action_urls(
+        async_reconcile_action_urls(
             hass,
             entry,
             coordinator.device,
@@ -208,7 +206,7 @@ def schedule_reconcile_task(
 
 
 async def async_cancel_reconcile_task(coordinator: Any) -> bool:
-    """Cancel and await in-flight call action URL reconciliation.
+    """Cancel and await in-flight Action URL reconciliation.
 
     Must run before the device session closes or another Action URL
     write is pushed, because Home Assistant only cancels entry

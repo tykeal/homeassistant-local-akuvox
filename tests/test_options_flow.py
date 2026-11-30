@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.network import NoURLAvailableError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.local_akuvox.const import (
@@ -24,11 +25,19 @@ from custom_components.local_akuvox.const import (
     CONF_USE_SSL,
     CONF_USERNAME,
     CONF_VERIFY_SSL,
+    CONF_WEBHOOK_CUSTOM_URL,
     CONF_WEBHOOK_ENABLED,
     CONF_WEBHOOK_ID,
+    CONF_WEBHOOK_URL_MODE,
     DOMAIN,
 )
-from tests.conftest import MOCK_HOST, MOCK_MAC, MOCK_WEBHOOK_ID
+from tests.conftest import (
+    MOCK_EXTERNAL_WEBHOOK_BASE,
+    MOCK_HOST,
+    MOCK_INTERNAL_WEBHOOK_BASE,
+    MOCK_MAC,
+    MOCK_WEBHOOK_ID,
+)
 
 
 async def test_options_disable_without_webhook_id_saves_options(
@@ -202,6 +211,14 @@ async def test_options_flow_prefills_and_saves_attempt_unknown(
 
 _MAKE_CALL_KEY = "Config.Features.ACTIONURL.MakeCall"
 _HANG_UP_KEY = "Config.Features.ACTIONURL.HangUp"
+_BASE_INPUT: dict[str, Any] = {
+    CONF_HOST: MOCK_HOST,
+    CONF_USE_SSL: False,
+    CONF_VERIFY_SSL: True,
+    CONF_AUTH_METHOD: AUTH_NONE,
+    CONF_USERNAME: "",
+    CONF_PASSWORD: "",
+}
 
 
 async def _options_toggle_webhook(
@@ -299,6 +316,7 @@ async def test_options_webhook_enable_base_payload_without_call_keys(
     assert payload["Config.Features.ACTIONURL.Enable"] == "1"
 
 
+@pytest.mark.parametrize("change", ["disable", "url_mode"])
 @pytest.mark.parametrize("push", ["succeeds", "fails", "fails_after_unload"])
 async def test_options_webhook_change_cancels_reconcile_first(
     hass: HomeAssistant,
@@ -306,6 +324,7 @@ async def test_options_webhook_change_cancels_reconcile_first(
     mock_akuvox_device: AsyncMock,
     mock_device_config_factory: Any,
     push: str,
+    change: str,
 ) -> None:
     """Test webhook changes cancel reconciliation, resuming it if still loaded."""
     started = asyncio.Event()
@@ -351,18 +370,15 @@ async def test_options_webhook_change_cancels_reconcile_first(
         device.get_device_config = AsyncMock(return_value={})
         device.set_device_config = AsyncMock(side_effect=_record_push)
 
+        submitted: dict[str, Any] = (
+            {CONF_WEBHOOK_ENABLED: False}
+            if change == "disable"
+            else {CONF_WEBHOOK_ENABLED: True, CONF_WEBHOOK_URL_MODE: "internal"}
+        )
         result = await hass.config_entries.options.async_init(entry.entry_id)
         result = await hass.config_entries.options.async_configure(
             result["flow_id"],
-            user_input={
-                CONF_HOST: MOCK_HOST,
-                CONF_USE_SSL: False,
-                CONF_VERIFY_SSL: True,
-                CONF_AUTH_METHOD: AUTH_NONE,
-                CONF_USERNAME: "",
-                CONF_PASSWORD: "",
-                CONF_WEBHOOK_ENABLED: False,
-            },
+            user_input={**_BASE_INPUT, **submitted},
         )
         await hass.async_block_till_done(wait_background_tasks=True)
 
@@ -380,3 +396,250 @@ async def test_options_webhook_change_cancels_reconcile_first(
     assert restarted is not task
     assert restarted.done()
     mock_akuvox_device.set_device_config.assert_awaited_once()
+
+
+# ── Webhook URL selection (issue #366) ───────────────────────
+
+_RELAY_A_KEY = "Config.Features.ACTIONURL.RelayATriggered"
+
+
+async def _submit_options(
+    hass: HomeAssistant,
+    entry_data: dict[str, Any],
+    stored: dict[str, Any],
+    submitted: dict[str, Any],
+    *,
+    device_config: Any = None,
+) -> tuple[Any, Any, MockConfigEntry]:
+    """Submit the options form for an entry and return the device mock class."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**entry_data, CONF_WEBHOOK_ID: MOCK_WEBHOOK_ID, **stored},
+        unique_id=MOCK_MAC,
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.local_akuvox.options_flow.AkuvoxDevice",
+    ) as mock_cls:
+        device = mock_cls.return_value
+        device.__aenter__ = AsyncMock(return_value=device)
+        device.__aexit__ = AsyncMock(return_value=None)
+        device.get_device_config = AsyncMock(return_value=device_config or {})
+        device.set_device_config = AsyncMock(return_value=None)
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={**_BASE_INPUT, **submitted},
+        )
+    return result, mock_cls, entry
+
+
+def _pushed(mock_cls: Any) -> dict[str, str]:
+    """Return the single payload pushed through the device mock."""
+    device = mock_cls.return_value
+    device.set_device_config.assert_awaited_once()
+    payload: dict[str, str] = device.set_device_config.await_args.args[0]
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("submitted", "prefix"),
+    [
+        ({CONF_WEBHOOK_URL_MODE: "internal"}, MOCK_INTERNAL_WEBHOOK_BASE),
+        (
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: "http://10.0.0.5:8123/",
+            },
+            "http://10.0.0.5:8123/api/webhook",
+        ),
+    ],
+)
+async def test_options_enable_uses_selected_url(
+    hass: HomeAssistant,
+    mock_config_entry_data_none: dict[str, Any],
+    submitted: dict[str, Any],
+    prefix: str,
+) -> None:
+    """Test enabling webhooks pushes URLs for the selected mode."""
+    result, mock_cls, entry = await _submit_options(
+        hass,
+        mock_config_entry_data_none,
+        {CONF_WEBHOOK_ENABLED: False},
+        {CONF_WEBHOOK_ENABLED: True, **submitted},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    payload = _pushed(mock_cls)
+    urls = [
+        url for key, url in payload.items() if not key.endswith((".Enable", ".Method"))
+    ]
+    assert len(urls) == 10
+    assert all(url.startswith(f"{prefix}/{MOCK_WEBHOOK_ID}?") for url in urls)
+    assert entry.options[CONF_WEBHOOK_URL_MODE] == submitted[CONF_WEBHOOK_URL_MODE]
+
+
+@pytest.mark.parametrize("was_enabled", [False, True])
+async def test_options_enable_url_unavailable_shows_error(
+    hass: HomeAssistant,
+    mock_config_entry_data_none: dict[str, Any],
+    was_enabled: bool,
+) -> None:
+    """Test an unavailable URL blocks the push before reconcile is cancelled."""
+    with (
+        patch(
+            "custom_components.local_akuvox.webhook_url.async_generate_url",
+            side_effect=NoURLAvailableError,
+        ),
+        patch(
+            "custom_components.local_akuvox.options_flow.async_cancel_reconcile_task",
+            new_callable=AsyncMock,
+        ) as mock_cancel,
+    ):
+        result, mock_cls, entry = await _submit_options(
+            hass,
+            mock_config_entry_data_none,
+            {CONF_WEBHOOK_ENABLED: was_enabled},
+            {CONF_WEBHOOK_ENABLED: True, CONF_WEBHOOK_URL_MODE: "external"},
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "webhook_url_unavailable"}
+    assert result["data_schema"]({})[CONF_WEBHOOK_URL_MODE] == "external"
+    mock_cancel.assert_not_awaited()
+    mock_cls.assert_not_called()
+    assert not entry.options
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_options_invalid_custom_url_shows_error(
+    hass: HomeAssistant,
+    mock_config_entry_data_none: dict[str, Any],
+    enabled: bool,
+) -> None:
+    """Test an invalid custom URL is rejected whatever the webhook state."""
+    submitted = {
+        CONF_WEBHOOK_ENABLED: enabled,
+        CONF_WEBHOOK_URL_MODE: "custom",
+        CONF_WEBHOOK_CUSTOM_URL: "http://user:pw@ha.lan",
+    }
+    result, mock_cls, entry = await _submit_options(
+        hass,
+        mock_config_entry_data_none,
+        {CONF_WEBHOOK_ENABLED: enabled},
+        submitted,
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_webhook_url"}
+    defaults = result["data_schema"]({})
+    assert {k: defaults[k] for k in submitted} == submitted
+    mock_cls.assert_not_called()
+    assert not entry.options
+
+
+@pytest.mark.parametrize(
+    ("stored", "submitted", "prefix"),
+    [
+        (
+            {},
+            {CONF_WEBHOOK_URL_MODE: "internal"},
+            MOCK_INTERNAL_WEBHOOK_BASE,
+        ),
+        (
+            {CONF_WEBHOOK_URL_MODE: "internal"},
+            {CONF_WEBHOOK_URL_MODE: "external"},
+            MOCK_EXTERNAL_WEBHOOK_BASE,
+        ),
+        (
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: "http://10.0.0.5:8123",
+            },
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: "http://10.0.0.6:8123",
+            },
+            "http://10.0.0.6:8123/api/webhook",
+        ),
+    ],
+)
+async def test_options_url_change_while_enabled_pushes(
+    hass: HomeAssistant,
+    mock_config_entry_data_none: dict[str, Any],
+    mock_device_config_factory: Any,
+    stored: dict[str, Any],
+    submitted: dict[str, Any],
+    prefix: str,
+) -> None:
+    """Test a URL selection change with webhooks enabled pushes once."""
+    result, mock_cls, entry = await _submit_options(
+        hass,
+        mock_config_entry_data_none,
+        {CONF_WEBHOOK_ENABLED: True, **stored},
+        {CONF_WEBHOOK_ENABLED: True, **submitted},
+        device_config=mock_device_config_factory(**{_MAKE_CALL_KEY: ""}),
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    payload = _pushed(mock_cls)
+    assert payload["Config.Features.ACTIONURL.Enable"] == "1"
+    assert payload[_RELAY_A_KEY].startswith(f"{prefix}/{MOCK_WEBHOOK_ID}?")
+    assert payload[_MAKE_CALL_KEY].startswith(f"{prefix}/{MOCK_WEBHOOK_ID}?")
+    assert _HANG_UP_KEY not in payload
+    assert entry.options[CONF_WEBHOOK_ID] == MOCK_WEBHOOK_ID
+    assert entry.options[CONF_WEBHOOK_ENABLED] is True
+
+
+@pytest.mark.parametrize(
+    ("enabled", "stored", "submitted"),
+    [
+        (True, {}, {CONF_WEBHOOK_URL_MODE: "auto"}),
+        (True, {CONF_WEBHOOK_URL_MODE: "bogus"}, {}),
+        (
+            True,
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: "http://ha.lan:8123",
+            },
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: "HTTP://HA.lan:8123/",
+            },
+        ),
+        (
+            True,
+            {CONF_WEBHOOK_URL_MODE: "internal", CONF_WEBHOOK_CUSTOM_URL: "a"},
+            {CONF_WEBHOOK_URL_MODE: "internal", CONF_WEBHOOK_CUSTOM_URL: "b"},
+        ),
+        (False, {}, {CONF_WEBHOOK_URL_MODE: "external"}),
+    ],
+)
+async def test_options_unchanged_url_selection_does_not_push(
+    hass: HomeAssistant,
+    mock_config_entry_data_none: dict[str, Any],
+    enabled: bool,
+    stored: dict[str, Any],
+    submitted: dict[str, Any],
+) -> None:
+    """Test saves without an effective URL change never contact the device."""
+    with patch(
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
+    ) as mock_gen:
+        result, mock_cls, entry = await _submit_options(
+            hass,
+            mock_config_entry_data_none,
+            {CONF_WEBHOOK_ENABLED: enabled, **stored},
+            {CONF_WEBHOOK_ENABLED: enabled, **submitted},
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    mock_gen.assert_not_called()
+    mock_cls.assert_not_called()
+    assert entry.options[CONF_WEBHOOK_ENABLED] is enabled
+    assert entry.options[CONF_WEBHOOK_ID] == MOCK_WEBHOOK_ID
+    assert entry.options[CONF_WEBHOOK_URL_MODE] == submitted.get(
+        CONF_WEBHOOK_URL_MODE, "auto"
+    )

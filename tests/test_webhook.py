@@ -15,14 +15,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from homeassistant.core import HomeAssistant
-from pylocal_akuvox import AkuvoxUnsupportedError, Capability, DeviceConfig, User
+from homeassistant.helpers.network import NoURLAvailableError
+from pylocal_akuvox import AkuvoxUnsupportedError, Capability, User
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.local_akuvox.action_url_sync import (
-    async_detect_optional_action_url_keys,
-    async_reconcile_optional_action_urls,
-    supported_optional_action_url_keys,
-)
 from custom_components.local_akuvox.const import (
     ACTIONURL_ENABLE_KEY,
     ACTIONURL_KEYS,
@@ -34,15 +30,21 @@ from custom_components.local_akuvox.const import (
     OPTIONAL_ACTIONURL_KEYS,
     REFRESH_EVENT_TYPES,
 )
-from custom_components.local_akuvox.sanitize import mask_webhook_id
 from custom_components.local_akuvox.webhook import (
+    _URL_TEMPLATES,
     _refresh_in_flight,
     _refresh_user_cache,
     async_handle_webhook,
     async_register_webhook,
     build_action_urls,
+    build_disable_payload,
 )
-from tests.conftest import MOCK_WEBHOOK_ID
+from custom_components.local_akuvox.webhook_url import (
+    DEFAULT_WEBHOOK_URL_SETTINGS,
+    InvalidWebhookUrlError,
+    WebhookUrlSettings,
+)
+from tests.conftest import MOCK_WEBHOOK_BASE, MOCK_WEBHOOK_ID
 
 
 def _make_request(query: dict[str, str]) -> web.Request:
@@ -748,7 +750,7 @@ def test_build_action_urls_reraises_generation_error(
 ) -> None:
     """Test URL generation failures are re-raised."""
     with patch(
-        "custom_components.local_akuvox.webhook.async_generate_url",
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
         side_effect=RuntimeError("no url"),
     ):
         try:
@@ -871,7 +873,7 @@ def _build(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Build action URLs against a fixed webhook base URL."""
     with patch(
-        "custom_components.local_akuvox.webhook.async_generate_url",
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
         return_value=_BASE_URL,
     ):
         return build_action_urls(hass, MOCK_WEBHOOK_ID, **kwargs)
@@ -931,6 +933,117 @@ def test_build_action_urls_single_call_key(
     assert enable[_HANG_UP_KEY] == _HANG_UP_URL
     assert _MAKE_CALL_KEY not in disable
     assert disable[_HANG_UP_KEY] == ""
+
+
+def test_build_action_urls_auto_matches_pre_feature_payload(
+    hass: HomeAssistant,
+) -> None:
+    """Test default and auto settings keep the pre-feature payload."""
+    base = f"{MOCK_WEBHOOK_BASE}/{MOCK_WEBHOOK_ID}"
+    expected = {
+        ACTIONURL_ENABLE_KEY: "1",
+        ACTIONURL_METHOD_KEY: "",
+        **{
+            key: f"{base}{_URL_TEMPLATES[name]}" for name, key in ACTIONURL_KEYS.items()
+        },
+        _HANG_UP_KEY: f"{base}?event=call_ended&remote=$remote",
+    }
+
+    for settings in (None, DEFAULT_WEBHOOK_URL_SETTINGS, WebhookUrlSettings("x", None)):
+        enable, _ = build_action_urls(
+            hass,
+            MOCK_WEBHOOK_ID,
+            optional_keys={"HangUp"},
+            url_settings=settings,
+        )
+        assert enable == expected
+        assert list(enable) == list(expected)
+        assert enable[ACTIONURL_KEYS["RelayATriggered"]] == (
+            f"{base}?event=relay_a_triggered&status=$relay1status"
+        )
+
+
+def test_build_action_urls_custom_mode(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test custom mode uses the custom base and warns about HTTP."""
+    enable, _ = build_action_urls(
+        hass,
+        MOCK_WEBHOOK_ID,
+        optional_keys={"MakeCall"},
+        url_settings=WebhookUrlSettings("custom", "http://10.0.0.5:8123/"),
+    )
+
+    base = f"http://10.0.0.5:8123/api/webhook/{MOCK_WEBHOOK_ID}"
+    urls = {
+        k: v
+        for k, v in enable.items()
+        if k not in (ACTIONURL_ENABLE_KEY, ACTIONURL_METHOD_KEY)
+    }
+    assert len(urls) == len(ACTIONURL_KEYS) + 1
+    assert all(url.startswith(f"{base}?") for url in urls.values())
+    assert "Use an HTTPS URL for webhooks" in caplog.text
+    assert "external" not in caplog.text
+
+
+def test_build_action_urls_https_does_not_warn(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test no HTTP warning is logged for an HTTPS URL."""
+    build_action_urls(
+        hass,
+        MOCK_WEBHOOK_ID,
+        url_settings=WebhookUrlSettings("external", None),
+    )
+
+    assert "Webhook URL uses HTTP" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [NoURLAvailableError(), InvalidWebhookUrlError("bad")],
+)
+def test_build_action_urls_reraises_config_errors_without_log(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    """Test expected URL configuration errors propagate unlogged."""
+    with (
+        patch(
+            "custom_components.local_akuvox.webhook.generate_webhook_url",
+            side_effect=error,
+        ),
+        pytest.raises(type(error)),
+    ):
+        build_action_urls(hass, MOCK_WEBHOOK_ID)
+
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    "optional_keys",
+    [frozenset(), frozenset({"HangUp"}), frozenset({"MakeCall", "HangUp"})],
+)
+def test_build_disable_payload_matches_disable_half(
+    hass: HomeAssistant,
+    optional_keys: frozenset[str],
+) -> None:
+    """Test the disable payload needs no URL and matches the builder."""
+    _, disable = _build(hass, optional_keys=optional_keys)
+
+    with patch(
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
+        side_effect=NoURLAvailableError,
+    ) as mock_gen:
+        payload = build_disable_payload(optional_keys)
+
+    mock_gen.assert_not_called()
+    assert payload == disable
+    assert list(payload) == list(disable)
+    assert payload[ACTIONURL_ENABLE_KEY] == "0"
 
 
 def _register_coordinator(hass: HomeAssistant) -> MagicMock:
@@ -1047,256 +1160,3 @@ async def test_missing_event_warning_redacts_remote(
     assert not events
     assert "5551234" not in caplog.text
     assert "Webhook missing 'event' parameter" in caplog.text
-
-
-# ── Optional key detection ───────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    ("config", "expected"),
-    [
-        (
-            DeviceConfig(data={_MAKE_CALL_KEY: "", _HANG_UP_KEY: "x"}),
-            frozenset({"MakeCall", "HangUp"}),
-        ),
-        ({_HANG_UP_KEY: ""}, frozenset({"HangUp"})),
-        (DeviceConfig(data={"Config.Other": "1"}), frozenset()),
-        ({}, frozenset()),
-        (None, frozenset()),
-        (42, frozenset()),
-        (f"{_MAKE_CALL_KEY}{_HANG_UP_KEY}", frozenset()),
-    ],
-)
-def test_supported_optional_action_url_keys(
-    config: object,
-    expected: frozenset[str],
-) -> None:
-    """Test supported optional keys are detected by key presence."""
-    assert supported_optional_action_url_keys(config) == expected
-
-
-async def test_detect_optional_keys_success() -> None:
-    """Test detection reads the device config."""
-    device = MagicMock()
-    device.get_device_config = AsyncMock(
-        return_value=DeviceConfig(data={_MAKE_CALL_KEY: ""}),
-    )
-
-    assert await async_detect_optional_action_url_keys(device) == frozenset(
-        {"MakeCall"}
-    )
-
-
-async def test_detect_optional_keys_not_callable() -> None:
-    """Test detection falls back when get_device_config is missing."""
-    device = MagicMock(spec=[])
-
-    assert await async_detect_optional_action_url_keys(device) == frozenset()
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        AkuvoxUnsupportedError(
-            "nope",
-            capability=Capability.DEVICE_CONFIG_GET,
-            reason="capability_missing",
-        ),
-        RuntimeError("boom"),
-    ],
-)
-async def test_detect_optional_keys_read_failure(error: Exception) -> None:
-    """Test detection falls back to no optional keys on read errors."""
-    device = MagicMock()
-    device.get_device_config = AsyncMock(side_effect=error)
-
-    assert await async_detect_optional_action_url_keys(device) == frozenset()
-
-
-# ── Setup-time reconciliation ────────────────────────────────
-
-
-def _reconcile_entry(hass: HomeAssistant) -> MockConfigEntry:
-    """Return a config entry added to hass for reconciliation tests."""
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_WEBHOOK_ID: MOCK_WEBHOOK_ID})
-    entry.add_to_hass(hass)
-    return entry
-
-
-def _reconcile_device(config: Any) -> MagicMock:
-    """Return a mocked device with the given device config."""
-    device = MagicMock()
-    device.get_device_config = AsyncMock(return_value=config)
-    device.set_device_config = AsyncMock(return_value=None)
-    return device
-
-
-async def _reconcile(
-    hass: HomeAssistant,
-    device: Any,
-    *,
-    url: str = "http://ha.local/api/webhook/abc",
-) -> MockConfigEntry:
-    """Run reconciliation with a fixed generated webhook URL."""
-    entry = _reconcile_entry(hass)
-    with patch(
-        "custom_components.local_akuvox.webhook.async_generate_url",
-        return_value=url,
-    ):
-        await async_reconcile_optional_action_urls(
-            hass,
-            entry,
-            device,
-            MOCK_WEBHOOK_ID,
-        )
-    return entry
-
-
-async def test_reconcile_writes_only_differing_call_keys(
-    hass: HomeAssistant,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Test reconciliation writes only call keys whose values differ."""
-    url = "http://ha.local/api/webhook/abc"
-    device = _reconcile_device(
-        DeviceConfig(
-            data={
-                _MAKE_CALL_KEY: "",
-                _HANG_UP_KEY: f"{url}?event=call_ended&remote=$remote",
-                ACTIONURL_ENABLE_KEY: "1",
-            }
-        )
-    )
-    caplog.set_level(logging.DEBUG)
-
-    await _reconcile(hass, device, url=url)
-
-    device.get_device_config.assert_awaited_once()
-    device.set_device_config.assert_awaited_once_with(
-        {_MAKE_CALL_KEY: f"{url}?event=call_made&remote=$remote"},
-    )
-    assert "Webhook URL uses HTTP" not in caplog.text
-    assert MOCK_WEBHOOK_ID not in caplog.text
-    assert url not in caplog.text
-    assert mask_webhook_id(MOCK_WEBHOOK_ID) in caplog.text
-
-
-async def test_reconcile_skips_when_values_match(
-    hass: HomeAssistant,
-) -> None:
-    """Test reconciliation does not write when call URLs already match."""
-    url = "http://ha.local/api/webhook/abc"
-    device = _reconcile_device(
-        {
-            _MAKE_CALL_KEY: f"{url}?event=call_made&remote=$remote",
-            _HANG_UP_KEY: f"{url}?event=call_ended&remote=$remote",
-        }
-    )
-
-    await _reconcile(hass, device, url=url)
-
-    device.set_device_config.assert_not_awaited()
-
-
-async def test_reconcile_skips_when_keys_missing(
-    hass: HomeAssistant,
-) -> None:
-    """Test reconciliation does not write when the device lacks call keys."""
-    device = _reconcile_device(DeviceConfig(data={"Config.Other": "1"}))
-
-    with patch(
-        "custom_components.local_akuvox.action_url_sync.build_action_urls",
-    ) as mock_build:
-        await _reconcile(hass, device)
-
-    mock_build.assert_not_called()
-    device.set_device_config.assert_not_awaited()
-
-
-async def test_reconcile_skips_without_get_device_config(
-    hass: HomeAssistant,
-) -> None:
-    """Test reconciliation returns when the device cannot read config."""
-    device = MagicMock(spec=["set_device_config"])
-    device.set_device_config = AsyncMock()
-
-    await _reconcile(hass, device)
-
-    device.set_device_config.assert_not_awaited()
-
-
-@pytest.mark.parametrize("fail_on", ["read", "write"])
-async def test_reconcile_reports_unsupported(
-    hass: HomeAssistant,
-    fail_on: str,
-) -> None:
-    """Test unsupported errors are reported without the device message."""
-    err = AkuvoxUnsupportedError(
-        f"rejected http://ha.local/api/webhook/{MOCK_WEBHOOK_ID}",
-        capability=Capability.DEVICE_CONFIG_SET,
-        device_class="E21V",
-        reason="capability_missing",
-    )
-    device = _reconcile_device(DeviceConfig(data={_MAKE_CALL_KEY: ""}))
-    if fail_on == "read":
-        device.get_device_config.side_effect = err
-    else:
-        device.set_device_config.side_effect = err
-
-    with patch(
-        "custom_components.local_akuvox.action_url_sync.async_report_unsupported_capability",
-        new_callable=AsyncMock,
-    ) as mock_report:
-        entry = await _reconcile(hass, device)
-
-    mock_report.assert_awaited_once()
-    report_args = mock_report.await_args
-    assert report_args is not None
-    assert report_args.args[1] is entry
-    reported = report_args.args[2]
-    assert isinstance(reported, AkuvoxUnsupportedError)
-    assert MOCK_WEBHOOK_ID not in str(reported)
-    assert reported.capability is Capability.DEVICE_CONFIG_SET
-    assert reported.device_class == "E21V"
-    assert reported.reason == "capability_missing"
-
-
-@pytest.mark.parametrize("fail_on", ["read", "url", "write"])
-async def test_reconcile_swallows_errors(
-    hass: HomeAssistant,
-    caplog: pytest.LogCaptureFixture,
-    fail_on: str,
-) -> None:
-    """Test unexpected reconciliation errors are logged, not raised."""
-    device = _reconcile_device(DeviceConfig(data={_MAKE_CALL_KEY: ""}))
-    if fail_on == "read":
-        device.get_device_config.side_effect = RuntimeError("boom")
-    elif fail_on == "write":
-        device.set_device_config.side_effect = RuntimeError("boom")
-    entry = _reconcile_entry(hass)
-
-    with patch(
-        "custom_components.local_akuvox.webhook.async_generate_url",
-        side_effect=RuntimeError("no url") if fail_on == "url" else None,
-        return_value="http://ha.local/api/webhook/abc",
-    ):
-        await async_reconcile_optional_action_urls(
-            hass,
-            entry,
-            device,
-            MOCK_WEBHOOK_ID,
-        )
-
-    assert "Failed to reconcile call action URLs" in caplog.text
-    assert MOCK_WEBHOOK_ID not in caplog.text
-
-
-async def test_reconcile_propagates_cancellation(
-    hass: HomeAssistant,
-) -> None:
-    """Test cancellation is not swallowed by reconciliation."""
-    device = _reconcile_device(None)
-    device.get_device_config.side_effect = asyncio.CancelledError
-
-    with pytest.raises(asyncio.CancelledError):
-        await _reconcile(hass, device)

@@ -71,7 +71,7 @@ cloud services required.
 | **SSL Options**        | Choose whether to verify the SSL certificate.   |
 | **Authentication**     | Select: None / AllowList, Basic, or Digest.     |
 | **Credentials**        | Enter username and password (if required).      |
-| **Webhook Events**     | Optionally enable webhook event delivery.       |
+| **Webhook Events**     | Optionally enable webhooks and pick the URL.    |
 
 ### Reconfiguration
 
@@ -100,6 +100,48 @@ a custom name configured on the device, that name is used.
 When webhooks are enabled, the integration configures your Akuvox device
 to send event notifications to Home Assistant. Events are fired on the
 Home Assistant event bus as `local_akuvox_webhook_received`.
+
+### Webhook URL
+
+The **Webhook URL** option (setup wizard webhook step and
+**Configure**) chooses which Home Assistant URL is written into the
+device's Action URLs:
+
+| Mode              | URL written to the device                        |
+| ----------------- | ------------------------------------------------ |
+| **Automatic**     | External URL if configured, else internal URL.   |
+| **Internal URL**  | Internal URL only (or the detected local IP).    |
+| **External URL**  | External URL only.                               |
+| **Custom URL**    | The **Custom webhook URL** you enter.            |
+
+**Automatic** is the default. Use **Custom URL** for devices that
+cannot resolve Home Assistant's hostname.
+
+The internal and external URLs come from **Settings** → **System** →
+**Network**. If the selected URL is not configured, the form shows an
+error and nothing is changed.
+
+A custom URL must use `http://` or `https://` and include a host, for
+example `http://192.168.1.10:8123`. A port and a path prefix (for a
+reverse proxy subpath such as `https://proxy.example.com/ha`) are
+allowed; credentials, query strings and fragments are not. Trailing
+slashes are removed and the scheme and host are lowercased. The field
+is only used, and only validated, when **Custom URL** is selected.
+
+Changing the selection while webhooks stay enabled pushes the new Action
+URLs to the device immediately. Saving the options without changing it
+skips that immediate push, but if other options changed the integration
+reloads and the load-time sync below still runs.
+
+When Home Assistant loads the integration with webhooks enabled, it
+reads the device configuration and rewrites any managed Action URL
+(relay, input, code and supported call events) that differs from the URL
+for the selected mode; up-to-date keys are not rewritten. The
+integration does not change the Action URL `Enable` or `Method`
+settings, and does not write anything if the device configuration
+cannot be read. Hand-edited Action URLs are therefore replaced at load:
+select **Internal URL** or **Custom URL** if your device needs a local
+address.
 
 ### Listening for Events
 
@@ -143,10 +185,9 @@ automation:
 exposes the `MakeCall`/`HangUp` Action URL keys; other devices keep
 the relay, input and code events only. `call_ended` may also fire for
 incoming calls. `payload.remote` contains the peer or route value
-reported by the device (for example, a SIP ID or IP address). When Home
-Assistant loads the integration with webhooks enabled, any missing or
-outdated call URLs are written to the device automatically; up-to-date
-devices are not rewritten.
+reported by the device (for example, a SIP ID or IP address). Call URLs
+are kept in sync at load like the other Action URLs (see
+[Webhook URL](#webhook-url)).
 
 On the owner's E18, an outgoing call initiated by the E18 generated
 `call_made`, followed by `call_ended` when the call ended. A door
@@ -286,12 +327,15 @@ uv run python scripts/render_release_notes.py
   network.
 - Check that webhooks are enabled in the integration options.
 - Verify the device's action URL configuration points to the correct
-  Home Assistant webhook URL.
+  Home Assistant webhook URL. If the device cannot reach or resolve the
+  URL Home Assistant chose, set **Webhook URL** to **Internal URL** or
+  **Custom URL**.
 - For device testing, DEBUG logs record requests that reach a registered
   webhook, including the normalized event and safe parameter names/count
   but not parameter values. This confirms arrival at Home Assistant only;
   no log entry does not indicate what the device attempted to send.
-- Use HTTPS/TLS for webhook URLs. `valid_code_entered` webhooks
+- Use HTTPS/TLS for webhook URLs, whichever Webhook URL mode you
+  choose. `valid_code_entered` webhooks
   include the entered PIN in the query string; using HTTP transmits
   it in plaintext. Only use HTTP on a trusted network for testing.
 

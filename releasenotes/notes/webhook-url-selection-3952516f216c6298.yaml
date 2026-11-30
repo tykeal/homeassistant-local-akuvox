@@ -1,0 +1,29 @@
+---
+# SPDX-FileCopyrightText: 2026 Andrew Grimberg <tykeal@bardicgrove.org>
+# SPDX-License-Identifier: Apache-2.0
+
+features:
+  - |
+    New **Webhook URL** option (setup wizard webhook step and
+    **Configure**) selecting which Home Assistant URL is written into the
+    device's Action URLs: **Automatic** (external URL if configured,
+    otherwise internal; the previous behavior), **Internal URL**,
+    **External URL**, or **Custom URL** for devices that cannot resolve
+    Home Assistant's hostname (for example `http://192.168.1.10:8123`;
+    http or https with an optional port and path prefix). An unavailable
+    or invalid selection is shown as a form error instead of being saved.
+    Changing the selection while webhooks stay enabled updates the device
+    immediately.
+upgrade:
+  - |
+    **Hand-edited device Action URLs will be replaced.** Existing
+    installations default to **Automatic**, and Home Assistant now keeps
+    every managed Action URL (relay, input, code and supported call
+    events) in sync whenever the integration loads with webhooks
+    enabled. At the first load after upgrading, any Action URL that
+    differs from the Automatic URL, including ones edited by hand on the
+    device, is rewritten. If your device needs a local address, set
+    **Webhook URL** to **Internal URL** or **Custom URL** under
+    **Configure**. Only differing keys are written, `Enable` and `Method`
+    are never changed, and a failed sync never stops the integration from
+    loading.

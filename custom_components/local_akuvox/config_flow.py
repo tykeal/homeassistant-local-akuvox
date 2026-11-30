@@ -44,8 +44,10 @@ from .const import (
     CONF_USE_SSL,
     CONF_USERNAME,
     CONF_VERIFY_SSL,
+    CONF_WEBHOOK_CUSTOM_URL,
     CONF_WEBHOOK_ENABLED,
     CONF_WEBHOOK_ID,
+    CONF_WEBHOOK_URL_MODE,
     DEFAULT_ATTEMPT_UNKNOWN_CAPABILITY,
     DEFAULT_REQUEST_DELAY,
     DOMAIN,
@@ -53,6 +55,13 @@ from .const import (
 )
 from .options_flow import AkuvoxOptionsFlow
 from .webhook import build_action_urls
+from .webhook_url import (
+    WebhookUrlSettings,
+    check_webhook_url_available,
+    validate_webhook_url_input,
+    webhook_url_schema,
+    webhook_url_settings,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -369,58 +378,91 @@ class AkuvoxConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            if user_input.get(CONF_WEBHOOK_ENABLED):
-                webhook_id = secrets.token_hex(32)
-                try:
-                    await self._async_push_webhook_config(
-                        webhook_id,
-                        enable=True,
-                    )
-                except Exception:
-                    errors["base"] = "webhook_push_failed"
-                else:
-                    self._data[CONF_WEBHOOK_ID] = webhook_id
-                    self._data[CONF_WEBHOOK_ENABLED] = True
-            else:
-                self._data[CONF_WEBHOOK_ID] = None
-                self._data[CONF_WEBHOOK_ENABLED] = False
-
-            if not errors:
+            error = validate_webhook_url_input(user_input)
+            if error is None:
+                error = await self._async_apply_webhook_input(user_input)
+            if error is None:
                 model = self._data.pop("_device_model", "Device")
                 return self.async_create_entry(
                     title=f"Akuvox {model}",
                     data=self._data,
                 )
+            errors["base"] = error
 
-        if user_input is not None and CONF_WEBHOOK_ENABLED in user_input:
-            default_enabled = bool(user_input[CONF_WEBHOOK_ENABLED])
-        else:
-            default_enabled = bool(self._data.get(CONF_WEBHOOK_ENABLED, False))
-
+        defaults = {**self._data, **(user_input or {})}
         return self.async_show_form(
             step_id="webhook",
             data_schema=vol.Schema(  # type: ignore[arg-type]
                 {
                     vol.Required(
                         CONF_WEBHOOK_ENABLED,
-                        default=default_enabled,
+                        default=bool(defaults.get(CONF_WEBHOOK_ENABLED, False)),
                     ): bool,
+                    **webhook_url_schema(defaults),
                 }
             ),
-            errors=errors or {},
+            errors=errors,
         )
+
+    async def _async_apply_webhook_input(
+        self,
+        user_input: dict[str, Any],
+    ) -> str | None:
+        """Store validated webhook input and push it when enabled.
+
+        Args:
+            user_input: Validated webhook step input.
+
+        Returns:
+            A form error key, or None when the entry may be created.
+
+        """
+        settings = webhook_url_settings(user_input)
+        if not user_input.get(CONF_WEBHOOK_ENABLED):
+            self._data[CONF_WEBHOOK_ID] = None
+            self._data[CONF_WEBHOOK_ENABLED] = False
+            self._store_webhook_url_input(user_input)
+            return None
+        webhook_id = secrets.token_hex(32)
+        error = check_webhook_url_available(self.hass, webhook_id, settings)
+        if error is not None:
+            return error
+        try:
+            await self._async_push_webhook_config(
+                webhook_id,
+                enable=True,
+                url_settings=settings,
+            )
+        except Exception:
+            return "webhook_push_failed"
+        self._data[CONF_WEBHOOK_ID] = webhook_id
+        self._data[CONF_WEBHOOK_ENABLED] = True
+        self._store_webhook_url_input(user_input)
+        return None
+
+    def _store_webhook_url_input(self, user_input: dict[str, Any]) -> None:
+        """Copy the normalized webhook URL fields into the entry data.
+
+        Args:
+            user_input: Validated webhook step input.
+
+        """
+        self._data[CONF_WEBHOOK_URL_MODE] = user_input[CONF_WEBHOOK_URL_MODE]
+        self._data[CONF_WEBHOOK_CUSTOM_URL] = user_input[CONF_WEBHOOK_CUSTOM_URL]
 
     async def _async_push_webhook_config(
         self,
         webhook_id: str,
         *,
         enable: bool,
+        url_settings: WebhookUrlSettings | None = None,
     ) -> None:
         """Push webhook action URL config to the device.
 
         Args:
             webhook_id: The webhook ID for URL generation.
             enable: Whether to enable or disable webhooks.
+            url_settings: The selected webhook URL settings.
 
         Raises:
             AkuvoxError: If the device config push fails.
@@ -467,6 +509,7 @@ class AkuvoxConfigFlow(ConfigFlow, domain=DOMAIN):
                     webhook_id,
                     warn_http=enable,
                     optional_keys=optional_keys,
+                    url_settings=url_settings,
                 )
                 payload = enable_payload if enable else disable_payload
                 await device.set_device_config(payload)  # type: ignore[attr-defined]

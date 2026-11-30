@@ -51,6 +51,17 @@ MOCK_FW_VERSION = "1.0.0"
 MOCK_HW_VERSION = "2.0.0"
 MOCK_WEBHOOK_ID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a190"
 MOCK_WEBHOOK_BASE = "http://homeassistant.local:8123/api/webhook"
+MOCK_INTERNAL_WEBHOOK_BASE = "http://192.168.1.2:8123/api/webhook"
+MOCK_EXTERNAL_WEBHOOK_BASE = "https://ha.example.com/api/webhook"
+
+
+def _mock_generate_url(_hass: Any, webhook_id: str, **kwargs: Any) -> str:
+    """Return a fake webhook URL that reflects the requested URL type."""
+    if not kwargs.get("allow_external", True):
+        return f"{MOCK_INTERNAL_WEBHOOK_BASE}/{webhook_id}"
+    if not kwargs.get("allow_internal", True):
+        return f"{MOCK_EXTERNAL_WEBHOOK_BASE}/{webhook_id}"
+    return f"{MOCK_WEBHOOK_BASE}/{webhook_id}"
 
 
 @pytest.fixture(autouse=True)
@@ -64,8 +75,8 @@ def auto_enable_custom_integrations(
 def mock_webhook_url() -> Generator[None]:
     """Mock async_generate_url for all tests."""
     with patch(
-        "custom_components.local_akuvox.webhook.async_generate_url",
-        side_effect=lambda _hass, wid, **kw: f"{MOCK_WEBHOOK_BASE}/{wid}",
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
+        side_effect=_mock_generate_url,
     ):
         yield
 

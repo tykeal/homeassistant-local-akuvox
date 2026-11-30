@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.network import NoURLAvailableError
 from pylocal_akuvox import (
     AkuvoxAuthenticationError,
     AkuvoxConnectionError,
@@ -28,11 +29,17 @@ from custom_components.local_akuvox.const import (
     CONF_PASSWORD,
     CONF_WEBHOOK_ENABLED,
     CONF_WEBHOOK_ID,
+    CONF_WEBHOOK_URL_MODE,
     CONFIG_KEY_LOCATION,
     DATA_CAPABILITY_REPORT_LOCK,
     DOMAIN,
 )
-from tests.conftest import MOCK_MAC, MOCK_WEBHOOK_BASE, MOCK_WEBHOOK_ID
+from tests.conftest import (
+    MOCK_INTERNAL_WEBHOOK_BASE,
+    MOCK_MAC,
+    MOCK_WEBHOOK_BASE,
+    MOCK_WEBHOOK_ID,
+)
 
 
 async def test_setup_entry_creates_coordinator(
@@ -810,6 +817,8 @@ _HANG_UP_KEY = "Config.Features.ACTIONURL.HangUp"
 _EXPECTED_BASE = f"{MOCK_WEBHOOK_BASE}/{MOCK_WEBHOOK_ID}"
 _EXPECTED_MAKE_CALL = f"{_EXPECTED_BASE}?event=call_made&remote=$remote"
 _EXPECTED_HANG_UP = f"{_EXPECTED_BASE}?event=call_ended&remote=$remote"
+_RELAY_A_KEY = "Config.Features.ACTIONURL.RelayATriggered"
+_VALID_CODE_KEY = "Config.Features.ACTIONURL.ValidCodeEntered"
 
 
 def _webhook_entry(hass: HomeAssistant, data: dict[str, Any]) -> MockConfigEntry:
@@ -1073,3 +1082,65 @@ async def test_remove_entry_base_payload_without_call_keys(
     assert _MAKE_CALL_KEY not in payload
     assert _HANG_UP_KEY not in payload
     assert payload["Config.Features.ACTIONURL.Enable"] == "0"
+
+
+async def test_remove_entry_disable_needs_no_webhook_url(
+    hass: HomeAssistant,
+    mock_config_entry_data_webhook: dict[str, Any],
+    mock_relay_status: dict[str, Any],
+    mock_device_info: Any,
+    mock_device_config: Any,
+) -> None:
+    """Test removal blanks Action URLs even when no URL can be generated."""
+    with patch(
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
+        side_effect=NoURLAvailableError,
+    ):
+        remove_dev = await _setup_and_remove(
+            hass,
+            mock_config_entry_data_webhook,
+            mock_relay_status,
+            mock_device_info,
+            mock_device_config,
+            mock_device_config,
+        )
+
+    remove_dev.set_device_config.assert_awaited_once()
+    payload = remove_dev.set_device_config.await_args.args[0]
+    assert payload["Config.Features.ACTIONURL.Enable"] == "0"
+    assert payload[_RELAY_A_KEY] == ""
+
+
+async def test_setup_reconciles_base_keys_for_selected_mode(
+    hass: HomeAssistant,
+    mock_config_entry_data_webhook: dict[str, Any],
+    mock_akuvox_device: AsyncMock,
+    mock_device_config_factory: Any,
+) -> None:
+    """Test setup rewrites stale base keys with the selected mode's URL."""
+    internal = f"{MOCK_INTERNAL_WEBHOOK_BASE}/{MOCK_WEBHOOK_ID}"
+    current = f"{internal}?event=valid_code_entered&code=$code"
+    mock_akuvox_device.get_device_config = AsyncMock(
+        return_value=mock_device_config_factory(
+            **{
+                _RELAY_A_KEY: f"{_EXPECTED_BASE}?event=relay_a_triggered",
+                _VALID_CODE_KEY: current,
+            },
+        ),
+    )
+    mock_akuvox_device.set_device_config = AsyncMock(return_value=None)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=mock_config_entry_data_webhook,
+        options={CONF_WEBHOOK_URL_MODE: "internal"},
+        unique_id=MOCK_MAC,
+    )
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    mock_akuvox_device.set_device_config.assert_awaited_once_with(
+        {_RELAY_A_KEY: f"{internal}?event=relay_a_triggered&status=$relay1status"},
+    )

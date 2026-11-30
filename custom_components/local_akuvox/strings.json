@@ -38,10 +38,14 @@
         "title": "Webhook Events",
         "description": "Enable webhook event delivery from this device to Home Assistant.",
         "data": {
-          "webhook_enabled": "Enable Webhooks"
+          "webhook_enabled": "Enable Webhooks",
+          "webhook_url_mode": "Webhook URL",
+          "webhook_custom_url": "Custom webhook URL"
         },
         "data_description": {
-          "webhook_enabled": "When enabled, the integration will configure the device to send event notifications (relay triggers, code entry) to Home Assistant."
+          "webhook_enabled": "When enabled, the integration will configure the device to send event notifications (relay triggers, code entry) to Home Assistant.",
+          "webhook_url_mode": "Which Home Assistant URL the device calls for webhook events. Automatic prefers the external URL and falls back to the internal URL. Internal or External use only that Home Assistant URL. Custom uses the base URL below.",
+          "webhook_custom_url": "Used only when Webhook URL is Custom. Base URL the device can reach, e.g. http://192.168.1.10:8123 (http or https, host, optional port and path prefix; no credentials, query, or fragment)."
         }
       },
       "capabilities": {
@@ -61,7 +65,9 @@
       "invalid_host": "Invalid host address.",
       "already_configured": "This device is already configured.",
       "unknown": "An unexpected error occurred.",
-      "webhook_push_failed": "Failed to push webhook configuration to the device."
+      "webhook_push_failed": "Failed to push webhook configuration to the device.",
+      "invalid_webhook_url": "The custom webhook URL is invalid. Use http:// or https:// with a host, an optional port and path, and no credentials, query, or fragment.",
+      "webhook_url_unavailable": "The selected Home Assistant URL is not configured. Set it under Settings > System > Network, or choose another Webhook URL option."
     },
     "abort": {
       "already_configured": "This device is already configured."
@@ -81,13 +87,24 @@
           "password": "Password",
           "webhook_enabled": "Enable Webhooks",
           "request_delay": "Request delay (seconds)",
-          "attempt_unknown_capability": "Attempt unknown capabilities"
+          "attempt_unknown_capability": "Attempt unknown capabilities",
+          "webhook_url_mode": "Webhook URL",
+          "webhook_custom_url": "Custom webhook URL"
         },
         "data_description": {
           "request_delay": "Delay between consecutive API requests to the device. Increase if the device becomes unresponsive during batch operations.",
-          "attempt_unknown_capability": "Attempt operations the upstream matrix marks UNKNOWN. Leave disabled for the safest behavior; confirmed UNSUPPORTED capabilities remain blocked."
+          "attempt_unknown_capability": "Attempt operations the upstream matrix marks UNKNOWN. Leave disabled for the safest behavior; confirmed UNSUPPORTED capabilities remain blocked.",
+          "webhook_url_mode": "Which Home Assistant URL the device calls for webhook events. Automatic prefers the external URL and falls back to the internal URL. Internal or External use only that Home Assistant URL. Custom uses the base URL below.",
+          "webhook_custom_url": "Used only when Webhook URL is Custom. Base URL the device can reach, e.g. http://192.168.1.10:8123 (http or https, host, optional port and path prefix; no credentials, query, or fragment)."
         }
       }
+    },
+    "error": {
+      "invalid_host": "Invalid host address.",
+      "invalid_auth": "Invalid authentication credentials.",
+      "webhook_push_failed": "Failed to push webhook configuration to the device.",
+      "invalid_webhook_url": "The custom webhook URL is invalid. Use http:// or https:// with a host, an optional port and path, and no credentials, query, or fragment.",
+      "webhook_url_unavailable": "The selected Home Assistant URL is not configured. Set it under Settings > System > Network, or choose another Webhook URL option."
     }
   },
   "selector": {
@@ -96,6 +113,14 @@
         "none": "None / AllowList",
         "basic": "Basic",
         "digest": "Digest"
+      }
+    },
+    "webhook_url_mode": {
+      "options": {
+        "auto": "Automatic (external, then internal)",
+        "internal": "Internal URL",
+        "external": "External URL",
+        "custom": "Custom URL"
       }
     }
   },
