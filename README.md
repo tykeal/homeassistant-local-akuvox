@@ -130,7 +130,8 @@ is only used, and only validated, when **Custom URL** is selected.
 
 Changing the selection while webhooks stay enabled pushes the new Action
 URLs to the device immediately. Saving the options without changing it
-does not contact the device.
+skips that immediate push, but if other options changed the integration
+reloads and the load-time sync below still runs.
 
 When Home Assistant loads the integration with webhooks enabled, it
 reads the device configuration and rewrites any managed Action URL
