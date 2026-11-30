@@ -17,7 +17,7 @@ SPDX-License-Identifier: Apache-2.0
 | **SSL Options**        | Choose whether to verify the SSL certificate.   |
 | **Authentication**     | Select: None / AllowList, Basic, or Digest.     |
 | **Credentials**        | Enter username and password (if required).      |
-| **Webhook Events**     | Optionally enable webhook event delivery.       |
+| **Webhook Events**     | Optionally enable webhooks and pick the URL.    |
 
 > **Tip:** Make sure you have completed
 > [Device Setup](Device-Setup) before starting the wizard. You will
@@ -57,8 +57,13 @@ selected. Enter the username and password configured on the device.
 
 Optionally enable webhook event delivery. When enabled, the
 integration configures the device to send real-time event
-notifications to Home Assistant. See
-[Webhook Events](Webhook-Events) for details.
+notifications to Home Assistant. **Webhook URL** selects which Home
+Assistant URL the device calls: **Automatic** (default; external URL if
+configured, otherwise internal), **Internal URL**, **External URL**, or
+**Custom URL**, which uses the **Custom webhook URL** field (for example
+`http://192.168.1.10:8123`; http or https, optional port and path
+prefix, no credentials, query or fragment). See
+[Webhook Events](Webhook-Events#webhook-url) for details.
 
 ## Reconfiguration
 
