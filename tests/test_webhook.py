@@ -58,21 +58,29 @@ def _make_request(query: dict[str, str]) -> web.Request:
 
 async def test_webhook_id_not_in_registry(
     hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test handler returns 200 empty when webhook_id not in registry."""
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN]["webhook_registry"] = {}
-    request = _make_request({"event": "relay_a_triggered"})
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    request = _make_request({"event": "relay_a_triggered", "remote": "secret-remote"})
 
     response = await async_handle_webhook(hass, MOCK_WEBHOOK_ID, request)
 
     assert response is not None
     assert response.status == 200
     assert response.body == b""
+    assert "Received webhook request for entry unregistered" in caplog.text
+    assert "relay_a_triggered" in caplog.text
+    assert "secret-remote" not in caplog.text
+    assert MOCK_WEBHOOK_ID not in caplog.text
 
 
 async def test_coordinator_missing_returns_200(
     hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test handler returns 200 when coordinator not in hass.data."""
     hass.data.setdefault(DOMAIN, {})
@@ -80,12 +88,30 @@ async def test_coordinator_missing_returns_200(
         MOCK_WEBHOOK_ID: "test_entry_id",
     }
     # No coordinator at hass.data[DOMAIN]["test_entry_id"]
-    request = _make_request({"event": "relay_a_triggered"})
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    request = _make_request(
+        {
+            "event": "call_made",
+            "remote": "secret-remote",
+            "code": "123456",
+        }
+    )
 
     response = await async_handle_webhook(hass, MOCK_WEBHOOK_ID, request)
 
     assert response is not None
     assert response.status == 200
+    assert "Received webhook request" in caplog.text
+    assert "test_entry_id" in caplog.text
+    assert "call_made" in caplog.text
+    assert "event" in caplog.text
+    assert "remote" in caplog.text
+    assert "code" in caplog.text
+    assert "parameter_count=3" in caplog.text
+    assert "secret-remote" not in caplog.text
+    assert "123456" not in caplog.text
+    assert MOCK_WEBHOOK_ID not in caplog.text
 
 
 # ── Missing event parameter ──────────────────────────────────
@@ -632,6 +658,7 @@ async def test_refresh_user_cache_reports_unsupported(
 
 async def test_unknown_event_truncates_long_event_name(
     hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test very long unknown events are accepted and normalized."""
     coordinator = MagicMock()
@@ -642,6 +669,8 @@ async def test_unknown_event_truncates_long_event_name(
         MOCK_WEBHOOK_ID: "test_entry_id",
     }
     hass.data[DOMAIN]["test_entry_id"] = coordinator
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
 
     with patch(
         "custom_components.local_akuvox.webhook.dr.async_entries_for_config_entry",
@@ -655,7 +684,13 @@ async def test_unknown_event_truncates_long_event_name(
         response = await async_handle_webhook(
             hass,
             MOCK_WEBHOOK_ID,
-            _make_request({"event": "X" * 100}),
+            _make_request(
+                {
+                    "event": "X" * 100,
+                    "remote": "secret-remote",
+                    "code": "123456",
+                }
+            ),
         )
         await hass.async_block_till_done()
 
@@ -663,6 +698,10 @@ async def test_unknown_event_truncates_long_event_name(
     assert response.status == 200
     assert len(events) == 1
     assert events[0].data["event_type"] == f"unknown_{'x' * 32}"
+    assert f"event=unknown_{'x' * 32}" in caplog.text
+    assert f"Unknown webhook event type: unknown_{'x' * 32}" in caplog.text
+    assert "secret-remote" not in caplog.text
+    assert "123456" not in caplog.text
 
 
 def test_register_webhook_without_id_returns(
