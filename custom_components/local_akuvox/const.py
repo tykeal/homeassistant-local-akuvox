@@ -17,6 +17,21 @@ PLATFORMS: Final = ["lock"]
 # Webhook config keys
 CONF_WEBHOOK_ID: Final = "webhook_id"
 CONF_WEBHOOK_ENABLED: Final = "webhook_enabled"
+CONF_WEBHOOK_URL_MODE: Final = "webhook_url_mode"
+CONF_WEBHOOK_CUSTOM_URL: Final = "webhook_custom_url"
+
+# Webhook URL modes (which Home Assistant URL devices call)
+WEBHOOK_URL_MODE_AUTO: Final = "auto"
+WEBHOOK_URL_MODE_INTERNAL: Final = "internal"
+WEBHOOK_URL_MODE_EXTERNAL: Final = "external"
+WEBHOOK_URL_MODE_CUSTOM: Final = "custom"
+WEBHOOK_URL_MODES: Final = (
+    WEBHOOK_URL_MODE_AUTO,
+    WEBHOOK_URL_MODE_INTERNAL,
+    WEBHOOK_URL_MODE_EXTERNAL,
+    WEBHOOK_URL_MODE_CUSTOM,
+)
+DEFAULT_WEBHOOK_URL_MODE: Final = WEBHOOK_URL_MODE_AUTO
 
 # Webhook event name
 EVENT_WEBHOOK_RECEIVED: Final = "local_akuvox_webhook_received"

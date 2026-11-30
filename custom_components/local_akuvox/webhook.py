@@ -15,13 +15,13 @@ from typing import TYPE_CHECKING, Final
 # aislop-ignore-next-line ai-slop/hallucinated-import -- provided by homeassistant
 from aiohttp import web  # provided by homeassistant
 from homeassistant.components.webhook import (
-    async_generate_url,
     async_register,
     async_unregister,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.network import NoURLAvailableError
 from pylocal_akuvox import AkuvoxUnsupportedError
 
 from .capability_support import async_report_unsupported_capability
@@ -38,6 +38,12 @@ from .const import (
 )
 from .sanitize import mask_webhook_id, sanitize_payload
 from .user_fetch import async_fetch_all_users
+from .webhook_url import (
+    DEFAULT_WEBHOOK_URL_SETTINGS,
+    InvalidWebhookUrlError,
+    WebhookUrlSettings,
+    generate_webhook_url,
+)
 
 if TYPE_CHECKING:
     from .coordinator import AkuvoxDataUpdateCoordinator
@@ -417,12 +423,40 @@ def async_unregister_webhook(
     )
 
 
+def build_disable_payload(optional_keys: Collection[str] = ()) -> dict[str, str]:
+    """Build the payload that disables and blanks device action URLs.
+
+    No webhook URL is generated, so this works even when Home Assistant
+    has no usable URL.
+
+    Args:
+        optional_keys: Logical names from ``OPTIONAL_ACTIONURL_KEYS``
+            the device supports; unrecognized names are ignored.
+
+    Returns:
+        The disable payload dict.
+
+    """
+    keys = list(ACTIONURL_KEYS.values())
+    keys.extend(
+        config_key
+        for name, config_key in OPTIONAL_ACTIONURL_KEYS.items()
+        if name in optional_keys
+    )
+    return {
+        ACTIONURL_ENABLE_KEY: "0",
+        ACTIONURL_METHOD_KEY: "",
+        **{key: "" for key in keys},
+    }
+
+
 def build_action_urls(
     hass: HomeAssistant,
     webhook_id: str,
     *,
     warn_http: bool = True,
     optional_keys: Collection[str] = (),
+    url_settings: WebhookUrlSettings | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Build enable and disable payloads for device action URLs.
 
@@ -432,18 +466,22 @@ def build_action_urls(
         warn_http: Log HTTPS warning (set False for disables).
         optional_keys: Logical names from ``OPTIONAL_ACTIONURL_KEYS``
             the device supports; unrecognized names are ignored.
+        url_settings: The selected webhook URL settings; defaults to
+            automatic selection.
 
     Returns:
         Tuple of (enable_payload, disable_payload) dicts.
 
     """
     try:
-        webhook_url = async_generate_url(
+        webhook_url = generate_webhook_url(
             hass,
             webhook_id,
-            allow_external=True,
-            allow_internal=True,
+            url_settings or DEFAULT_WEBHOOK_URL_SETTINGS,
         )
+    except (NoURLAvailableError, InvalidWebhookUrlError):
+        # Expected configuration problems; callers report them
+        raise
     except Exception:
         _LOGGER.exception(
             "Failed to generate webhook URL for %s",
@@ -465,17 +503,10 @@ def build_action_urls(
         **action_urls,
     }
 
-    disable_payload: dict[str, str] = {
-        ACTIONURL_ENABLE_KEY: "0",
-        ACTIONURL_METHOD_KEY: "",
-        **{key: "" for key in action_urls},
-    }
-
     if warn_http and not webhook_url.startswith("https://"):
         _LOGGER.warning(
             "Webhook URL uses HTTP (not HTTPS). PINs may be "
-            "transmitted in plaintext. Configure an external "
-            "URL with TLS for security.",
+            "transmitted in plaintext. Use an HTTPS URL for webhooks.",
         )
 
-    return enable_payload, disable_payload
+    return enable_payload, build_disable_payload(optional_keys)

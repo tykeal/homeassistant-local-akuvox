@@ -12,6 +12,7 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.network import NoURLAvailableError
 from pylocal_akuvox import (
     AkuvoxAuthenticationError,
     AkuvoxConnectionError,
@@ -24,6 +25,7 @@ from pylocal_akuvox import (
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.local_akuvox.const import (
+    ACTIONURL_KEYS,
     AUTH_BASIC,
     AUTH_DIGEST,
     AUTH_NONE,
@@ -34,11 +36,18 @@ from custom_components.local_akuvox.const import (
     CONF_USE_SSL,
     CONF_USERNAME,
     CONF_VERIFY_SSL,
+    CONF_WEBHOOK_CUSTOM_URL,
     CONF_WEBHOOK_ENABLED,
     CONF_WEBHOOK_ID,
+    CONF_WEBHOOK_URL_MODE,
     DOMAIN,
 )
-from tests.conftest import MOCK_HOST, MOCK_MAC
+from tests.conftest import (
+    MOCK_HOST,
+    MOCK_INTERNAL_WEBHOOK_BASE,
+    MOCK_MAC,
+    MOCK_WEBHOOK_BASE,
+)
 
 
 async def _accept_default_capabilities(
@@ -1725,3 +1734,172 @@ async def test_webhook_push_gates_call_keys_on_device_config(
     assert (_HANG_UP_KEY in payload) is expect_call_keys
     if expect_call_keys:
         assert list(payload)[-2:] == [_MAKE_CALL_KEY, _HANG_UP_KEY]
+
+
+# ── Webhook URL selection (issue #366) ───────────────────────
+
+
+def _info() -> DeviceInfo:
+    """Return the mock device info used by webhook URL flow tests."""
+    return DeviceInfo(
+        model="E21V",
+        mac_address=MOCK_MAC,
+        firmware_version="1.0.0",
+        hardware_version="2.0.0",
+    )
+
+
+async def _run_webhook_step(
+    hass: HomeAssistant,
+    *submissions: dict[str, Any],
+) -> tuple[Any, AsyncMock]:
+    """Drive the config flow and submit the webhook step in order."""
+    with (
+        patch(
+            "custom_components.local_akuvox.config_flow.AkuvoxDevice",
+        ) as mock_cls,
+        patch(
+            "custom_components.local_akuvox._create_device",
+        ) as mock_create,
+    ):
+        device = mock_cls.return_value
+        device.get_info = AsyncMock(return_value=_info())
+        device.get_device_config = AsyncMock(return_value={})
+        device.set_device_config = AsyncMock(return_value=None)
+        device.__aenter__ = AsyncMock(return_value=device)
+        device.__aexit__ = AsyncMock(return_value=None)
+
+        setup_device = AsyncMock()
+        setup_device.__aenter__ = AsyncMock(return_value=setup_device)
+        setup_device.__aexit__ = AsyncMock(return_value=None)
+        setup_device.get_info = AsyncMock(return_value=_info())
+        setup_device.get_relay_status = AsyncMock(return_value={"RelayA": "closed"})
+        setup_device.get_device_config = AsyncMock(return_value={})
+        mock_create.return_value = setup_device
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_USER},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_USE_SSL: False},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_AUTH_METHOD: AUTH_NONE},
+        )
+        result = await _accept_default_capabilities(hass, result)
+        device.__aenter__.reset_mock()
+        for submission in submissions:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                submission,
+            )
+    return result, device
+
+
+def _schema_defaults(result: Any) -> dict[str, Any]:
+    """Return the defaults rendered by a form result."""
+    defaults: dict[str, Any] = result["data_schema"]({})
+    return defaults
+
+
+@pytest.mark.parametrize(
+    ("submitted", "stored_custom", "prefix"),
+    [
+        (
+            {CONF_WEBHOOK_URL_MODE: "internal"},
+            "",
+            MOCK_INTERNAL_WEBHOOK_BASE,
+        ),
+        (
+            {
+                CONF_WEBHOOK_URL_MODE: "custom",
+                CONF_WEBHOOK_CUSTOM_URL: " HTTP://10.0.0.5:8123/ ",
+            },
+            "http://10.0.0.5:8123",
+            "http://10.0.0.5:8123/api/webhook",
+        ),
+        ({}, "", MOCK_WEBHOOK_BASE),
+    ],
+)
+async def test_webhook_url_mode_used_for_push(
+    hass: HomeAssistant,
+    submitted: dict[str, Any],
+    stored_custom: str,
+    prefix: str,
+) -> None:
+    """Test the webhook step pushes and stores the selected URL mode."""
+    result, device = await _run_webhook_step(
+        hass,
+        {CONF_WEBHOOK_ENABLED: True, **submitted},
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert data[CONF_WEBHOOK_URL_MODE] == submitted.get(CONF_WEBHOOK_URL_MODE, "auto")
+    assert data[CONF_WEBHOOK_CUSTOM_URL] == stored_custom
+    payload = device.set_device_config.await_args.args[0]
+    expected = f"{prefix}/{data[CONF_WEBHOOK_ID]}?"
+    assert payload[ACTIONURL_KEYS["RelayATriggered"]].startswith(expected)
+
+
+async def test_webhook_disabled_stores_custom_url_without_push(
+    hass: HomeAssistant,
+) -> None:
+    """Test a disabled webhook step stores the selection without pushing."""
+    result, device = await _run_webhook_step(
+        hass,
+        {
+            CONF_WEBHOOK_ENABLED: False,
+            CONF_WEBHOOK_URL_MODE: "custom",
+            CONF_WEBHOOK_CUSTOM_URL: "https://ha.lan/",
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_WEBHOOK_ENABLED] is False
+    assert result["data"][CONF_WEBHOOK_URL_MODE] == "custom"
+    assert result["data"][CONF_WEBHOOK_CUSTOM_URL] == "https://ha.lan"
+    device.set_device_config.assert_not_awaited()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_webhook_invalid_custom_url_shows_error(
+    hass: HomeAssistant,
+    enabled: bool,
+) -> None:
+    """Test an invalid custom URL shows a form error and keeps the input."""
+    submitted = {
+        CONF_WEBHOOK_ENABLED: enabled,
+        CONF_WEBHOOK_URL_MODE: "custom",
+        CONF_WEBHOOK_CUSTOM_URL: "ftp://ha.lan",
+    }
+    result, device = await _run_webhook_step(hass, submitted)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "webhook"
+    assert result["errors"] == {"base": "invalid_webhook_url"}
+    assert _schema_defaults(result) == submitted
+    device.set_device_config.assert_not_awaited()
+
+
+async def test_webhook_url_unavailable_shows_error(
+    hass: HomeAssistant,
+) -> None:
+    """Test a missing Home Assistant URL blocks the push with a form error."""
+    with patch(
+        "custom_components.local_akuvox.webhook_url.async_generate_url",
+        side_effect=NoURLAvailableError,
+    ):
+        result, device = await _run_webhook_step(
+            hass,
+            {CONF_WEBHOOK_ENABLED: True, CONF_WEBHOOK_URL_MODE: "external"},
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "webhook_url_unavailable"}
+    assert _schema_defaults(result)[CONF_WEBHOOK_URL_MODE] == "external"
+    device.__aenter__.assert_not_awaited()
+    device.set_device_config.assert_not_awaited()

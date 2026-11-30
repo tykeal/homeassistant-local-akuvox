@@ -47,7 +47,14 @@ from .const import (
     DOMAIN,
     get_auth_method_map,
 )
-from .webhook import build_action_urls
+from .webhook import build_action_urls, build_disable_payload
+from .webhook_url import (
+    WebhookUrlSettings,
+    check_webhook_url_available,
+    validate_webhook_url_input,
+    webhook_url_schema,
+    webhook_url_settings,
+)
 
 
 class AkuvoxOptionsFlow(OptionsFlow):
@@ -96,6 +103,11 @@ class AkuvoxOptionsFlow(OptionsFlow):
                     errors.setdefault("base", "invalid_auth")
 
             if not errors:
+                url_err = validate_webhook_url_input(user_input)
+                if url_err:
+                    errors["base"] = url_err
+
+            if not errors:
                 webhook_err = await self._async_handle_webhook_change(
                     user_input,
                 )
@@ -133,9 +145,11 @@ class AkuvoxOptionsFlow(OptionsFlow):
         self,
         user_input: dict[str, Any],
     ) -> str | None:
-        """Handle webhook enable/disable changes in options flow.
+        """Handle webhook changes in options flow.
 
-        Pushes action URL config to device when webhook state changes.
+        Pushes action URL config to the device when the webhook state
+        changes, or when webhooks stay enabled and the URL selection
+        changes.
 
         Args:
             user_input: User input from the options form.
@@ -148,10 +162,12 @@ class AkuvoxOptionsFlow(OptionsFlow):
             **self._config_entry.data,
             **self._config_entry.options,
         }
-        was_enabled = current.get(CONF_WEBHOOK_ENABLED, False)
-        now_enabled = user_input.get(CONF_WEBHOOK_ENABLED, False)
+        was_enabled = bool(current.get(CONF_WEBHOOK_ENABLED, False))
+        now_enabled = bool(user_input.get(CONF_WEBHOOK_ENABLED, False))
+        url_settings = webhook_url_settings(user_input)
+        url_changed = webhook_url_settings(current) != url_settings
 
-        if was_enabled == now_enabled:
+        if was_enabled == now_enabled and not (now_enabled and url_changed):
             # Preserve existing webhook fields unchanged
             if CONF_WEBHOOK_ID not in user_input:
                 user_input[CONF_WEBHOOK_ID] = current.get(
@@ -168,6 +184,15 @@ class AkuvoxOptionsFlow(OptionsFlow):
         if webhook_id is None:
             return None
 
+        if now_enabled:
+            url_err = check_webhook_url_available(
+                self.hass,
+                str(webhook_id),
+                url_settings,
+            )
+            if url_err is not None:
+                return url_err
+
         # A load-time reconcile could otherwise rewrite call URLs after
         # this push (e.g. restoring them right after a disable)
         coordinator = self._loaded_coordinator()
@@ -176,7 +201,8 @@ class AkuvoxOptionsFlow(OptionsFlow):
         error = await self._async_push_webhook_payload(
             {**current, **user_input},
             str(webhook_id),
-            enable=bool(now_enabled),
+            enable=now_enabled,
+            url_settings=url_settings,
         )
         if error is not None:
             if cancelled and self._can_resume_reconcile(coordinator):
@@ -229,6 +255,7 @@ class AkuvoxOptionsFlow(OptionsFlow):
         webhook_id: str,
         *,
         enable: bool,
+        url_settings: WebhookUrlSettings,
     ) -> str | None:
         """Push the webhook enable or disable payload to the device.
 
@@ -236,6 +263,7 @@ class AkuvoxOptionsFlow(OptionsFlow):
             effective: Merged entry and submitted settings.
             webhook_id: The webhook ID for URL generation.
             enable: Whether to push the enable or disable payload.
+            url_settings: The selected webhook URL settings.
 
         Returns:
             Error string if push failed, None on success.
@@ -283,13 +311,15 @@ class AkuvoxOptionsFlow(OptionsFlow):
                     attempt_unknown=get_mapping_attempt_unknown(effective),
                 )
                 optional_keys = await async_detect_optional_action_url_keys(device)
-                enable_payload, disable_payload = build_action_urls(
-                    self.hass,
-                    webhook_id,
-                    warn_http=enable,
-                    optional_keys=optional_keys,
-                )
-                payload = enable_payload if enable else disable_payload
+                if enable:
+                    payload, _ = build_action_urls(
+                        self.hass,
+                        webhook_id,
+                        optional_keys=optional_keys,
+                        url_settings=url_settings,
+                    )
+                else:
+                    payload = build_disable_payload(optional_keys)
                 await device.set_device_config(payload)  # type: ignore[attr-defined]
         except AkuvoxUnsupportedError as err:
             await async_report_unsupported_capability(
@@ -359,5 +389,6 @@ class AkuvoxOptionsFlow(OptionsFlow):
                     CONF_WEBHOOK_ENABLED,
                     default=current.get(CONF_WEBHOOK_ENABLED, False),
                 ): bool,
+                **webhook_url_schema(current),
             }
         )

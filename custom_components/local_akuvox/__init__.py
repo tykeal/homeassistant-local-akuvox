@@ -53,7 +53,7 @@ from .services import async_register_services
 from .webhook import (
     async_register_webhook,
     async_unregister_webhook,
-    build_action_urls,
+    build_disable_payload,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -300,12 +300,7 @@ async def async_remove_entry(
                 attempt_unknown=get_effective_attempt_unknown(entry),
             )
             optional_keys = await async_detect_optional_action_url_keys(device)
-            _, disable_payload = build_action_urls(
-                hass,
-                str(webhook_id),
-                warn_http=False,
-                optional_keys=optional_keys,
-            )
+            disable_payload = build_disable_payload(optional_keys)
             await device.set_device_config(disable_payload)  # type: ignore[attr-defined]
     except AkuvoxUnsupportedError as err:
         await async_report_unsupported_capability(
