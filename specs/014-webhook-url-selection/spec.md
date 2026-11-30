@@ -129,8 +129,8 @@ at the next load.
 **Independent Test**: With webhooks enabled, submit the options form with a
 different mode and assert `set_device_config()` receives the enable payload
 for the new URL; submit again with unchanged settings and assert the options
-flow itself pushes nothing (the reload that follows any options save still
-runs load-time sync, User Story 4).
+flow itself pushes nothing (an options save that changes stored options
+reloads the entry, which runs load-time sync, User Story 4).
 
 **Acceptance Scenarios**:
 
@@ -141,7 +141,8 @@ runs load-time sync, User Story 4).
 1. **Given** webhooks stay enabled, **When** the effective selection is
    unchanged (including a missing stored mode versus `auto`, or a custom URL
    that differs only by a trailing slash), **Then** the options flow pushes
-   nothing (the reload after saving still runs load-time sync).
+   nothing (Home Assistant reloads the entry only when stored options change;
+   a reload runs load-time sync).
 1. **Given** webhooks stay disabled, **When** the selection changes, **Then**
    nothing is pushed and the selection is saved.
 1. **Given** webhooks are enabled in the initial config flow, **When** a mode
@@ -251,8 +252,9 @@ one `set_device_config()` call containing only those keys.
 - **FR-008**: The options flow MUST push the enable payload when webhooks
   remain enabled and the effective URL selection changes, and the options
   flow itself MUST NOT push when it is unchanged. Enable/disable transitions
-  keep today's behavior. This does not limit FR-012: the entry reload that
-  follows any options save still runs load-time sync.
+  keep today's behavior. This does not limit FR-012: when an options save
+  changes the stored options, the resulting entry reload runs load-time
+  sync.
 - **FR-009**: Every enable payload push (config flow, options flow) MUST use
   the selected mode and keep the capability-gated call keys from feature 013.
 - **FR-010**: The disable payload (options disable and entry removal) MUST be
@@ -300,8 +302,7 @@ one `set_device_config()` call containing only those keys.
   byte-for-byte identical to the pre-feature payloads.
 - **SC-003**: Changing the mode while webhooks stay enabled results in exactly
   one enable push from the options flow; resubmitting unchanged settings
-  results in no options-flow push (the subsequent reload's load-time sync
-  writes only keys that differ, per SC-004).
+  results in no options-flow push (and, since nothing changed, no reload).
 - **SC-004**: A webhook-enabled entry whose device already matches performs
   zero configuration writes on load.
 - **SC-005**: The full test suite passes with 100% coverage, and ruff, mypy,
