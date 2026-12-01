@@ -437,7 +437,7 @@ jobs:
     # Runs the hooks listed under 'ci.skip' in .pre-commit-config.yaml,
     # which pre-commit.ci is told not to run and nothing else covers
     # yamllint disable-line rule:line-length
-    uses: lfreleng-actions/generic-workflows/.github/workflows/linting.yaml@55a94482efee5f27ebb2de3e7f6c05339f02fad9  # v0.8.1
+    uses: lfreleng-actions/generic-workflows/.github/workflows/linting.yaml@7b5720020b61b6aead324badce794089cc2ae208  # v0.8.2
     with:
       ci_skipped: true
       # This repository carries its own configuration and the owning
@@ -455,7 +455,7 @@ jobs:
     # over entirely, so 'ci.skip' cannot reach it; commit_range is what
     # takes the hook to that stage in CI
     # yamllint disable-line rule:line-length
-    uses: lfreleng-actions/generic-workflows/.github/workflows/linting.yaml@55a94482efee5f27ebb2de3e7f6c05339f02fad9  # v0.8.1
+    uses: lfreleng-actions/generic-workflows/.github/workflows/linting.yaml@7b5720020b61b6aead324badce794089cc2ae208  # v0.8.2
     with:
       hooks: 'gitlint'
       # yamllint disable-line rule:line-length
