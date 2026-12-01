@@ -46,7 +46,7 @@ jobs:
       - name: 'Validate with hassfest'
         # This SHA is on the default branch; its only tag dates to 2020.
         # yamllint disable-line rule:line-length
-        uses: home-assistant/actions/hassfest@86d4564712fa02543c808e3a693dd04f9d3f8361  # zizmor: ignore[stale-action-refs]
+        uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235  # zizmor: ignore[stale-action-refs]
 
   hacs:
     name: 'HACS'
