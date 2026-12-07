@@ -139,7 +139,7 @@ jobs:
       - name: 'Build Python project'
         id: 'python-build'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/python-build-action@6853a39de0cc11ca089f56ec3cfa2e9fae8157ce  # v2.1.4
+        uses: lfreleng-actions/python-build-action@aabb16fb68751f7c7d98f3fb32acefa8ff6bc229  # v2.1.6
         with:
           sigstore_sign: true
           attestations: true
