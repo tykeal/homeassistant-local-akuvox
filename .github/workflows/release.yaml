@@ -74,7 +74,7 @@ jobs:
       - name: 'Verify pushed tag'
         id: 'tag-validate'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/tag-validate-action@0c2ccc8074af58bc62d5eb30d07655e6e6069dd4  # v1.1.12
+        uses: lfreleng-actions/tag-validate-action@1a6e6001c79f2a014401984f3fad50251215b355  # v1.3.0
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           require_type: 'semver'
